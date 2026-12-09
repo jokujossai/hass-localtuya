@@ -2,6 +2,8 @@
 
 import logging
 import base64
+from time import monotonic
+from homeassistant.helpers.event import async_call_later
 from functools import partial
 from .config_flow import col_to_select
 
@@ -31,6 +33,7 @@ from .const import CONF_SCALING, CONF_OFFSET, CONF_STATE_CLASS
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_PRECISION = 2
+CONF_MINIMUM_UPDATE_INTERVAL = "minimum_update_interval"
 
 ATTR_POWER = "power"
 ATTR_VOLTAGE = "voltage"
@@ -56,6 +59,9 @@ def flow_schema(dps):
         vol.Optional(CONF_OFFSET): vol.All(
             vol.Coerce(float), vol.Range(min=-1000000.0, max=1000000.0)
         ),
+        vol.Optional(CONF_MINIMUM_UPDATE_INTERVAL, default=0): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=3600)
+        ),
     }
 
 
@@ -75,6 +81,70 @@ class LocalTuyaSensor(LocalTuyaEntity, SensorEntity):
 
         self._has_sub_entities = False
         self._attr_device_class = self._config.get(CONF_DEVICE_CLASS)
+        self._minimum_update_interval = int(
+            self._config.get(CONF_MINIMUM_UPDATE_INTERVAL, 0)
+        )
+        self._last_published_at = None
+        self._last_published_value = None
+        self._last_published_available = None
+        self._pending_write = None
+
+    async def async_added_to_hass(self):
+        """Set up updates and clean up any delayed write on removal."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_pending_write)
+
+    def _cancel_pending_write(self):
+        if self._pending_write is not None:
+            self._pending_write()
+            self._pending_write = None
+
+    @staticmethod
+    def _unknown_state(value):
+        return value is None or value in ("unknown", "unavailable")
+
+    def _publish_ha_state(self):
+        """Write the latest value, even if a coalesced update was pending."""
+        self._cancel_pending_write()
+        self._last_published_at = monotonic()
+        self._last_published_value = self._state
+        self._last_published_available = self.available
+        self.async_write_ha_state()
+
+    def _flush_pending_write(self, _now):
+        self._pending_write = None
+        self.schedule_update_ha_state()
+
+    def schedule_update_ha_state(self, force_refresh=False):
+        """Coalesce sensor writes, without slowing down Tuya DP processing."""
+        if not self._minimum_update_interval:
+            return super().schedule_update_ha_state(force_refresh=force_refresh)
+
+        if (
+            not force_refresh
+            and self._last_published_at is not None
+            and self._state == self._last_published_value
+            and self.available == self._last_published_available
+        ):
+            return
+
+        now = monotonic()
+        if (
+            force_refresh
+            or self._last_published_at is None
+            or self.available != self._last_published_available
+            or self._unknown_state(self._state) != self._unknown_state(
+                self._last_published_value
+            )
+            or now - self._last_published_at >= self._minimum_update_interval
+        ):
+            self._publish_ha_state()
+        elif self._pending_write is None:
+            self._pending_write = async_call_later(
+                self.hass,
+                max(0, self._minimum_update_interval - (now - self._last_published_at)),
+                self._flush_pending_write,
+            )
 
     @property
     def native_value(self):
@@ -97,6 +167,7 @@ class LocalTuyaSensor(LocalTuyaEntity, SensorEntity):
 
     def status_updated(self):
         """Device status was updated."""
+        previous_state = self._state
 
         state = self.dp_value(self._dp_id)
 
@@ -115,6 +186,29 @@ class LocalTuyaSensor(LocalTuyaEntity, SensorEntity):
                 self._state = state
         else:
             self._state = self.scale(state)
+
+        # A counter reset must not be hidden by coalescing. Publish the last
+        # pre-reset value if it was pending, then publish the reset immediately.
+        if (
+            self._minimum_update_interval
+            and self._last_published_at is not None
+            and (self.state_class or self._config.get(CONF_STATE_CLASS)) in (
+                SensorStateClass.TOTAL,
+                SensorStateClass.TOTAL_INCREASING,
+            )
+        ):
+            try:
+                reset = float(self._state) < float(previous_state)
+            except (TypeError, ValueError):
+                reset = False
+
+            if reset:
+                new_state = self._state
+                if previous_state != self._last_published_value:
+                    self._state = previous_state
+                    self._publish_ha_state()
+                self._state = new_state
+                self._publish_ha_state()
 
     def status_restored(self, stored_state) -> None:
         super().status_restored(stored_state)

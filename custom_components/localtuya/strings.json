@@ -67,6 +67,7 @@
                     "device_class": "Device Class",
                     "scaling": "Scaling Factor",
                     "offset": "Offset (applied after scaling)",
+					"minimum_update_interval": "Minimum sensor update interval (seconds; 0 = disabled)",
                     "state_on": "On Value",
                     "state_off": "Off Value",
                     "powergo_dp": "Power DP (Usually 25 or 2)",

@@ -165,6 +165,7 @@
                     "state_class": "(Optional) State Class",
                     "scaling": "(Optional) Scaling Factor",
                     "offset": "(Optional) Offset",
+                    "minimum_update_interval": "Minimum sensor update interval (seconds; 0 = disabled)",
                     "state_on": "On Values (optionally comma-separated)",
                     "state_off": "Off Value",
                     "powergo_dp": "Power DP (usually 25 or 2)",
