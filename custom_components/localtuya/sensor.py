@@ -109,7 +109,7 @@ class LocalTuyaSensor(LocalTuyaEntity, SensorEntity):
         self._last_published_at = monotonic()
         self._last_published_value = self._state
         self._last_published_available = self.available
-        self.async_write_ha_state()
+        super().schedule_update_ha_state()
 
     def _flush_pending_write(self, _now):
         self._pending_write = None
